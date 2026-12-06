@@ -385,7 +385,7 @@ class MainActivity : ComponentActivity() {
                     OutlinedTextField(
                         url, { url = it },
                         label = { Text("URL") },
-                        placeholder = { Text(if (kind == ServerKind.T3) "http://100.124.90.55:3773" else "http://host:8000") },
+                        placeholder = { Text(if (kind == ServerKind.T3) "http://host:3773" else "http://host:8000") },
                         singleLine = true,
                         keyboardOptions = KeyboardOptions(keyboardType = KeyboardType.Uri),
                     )

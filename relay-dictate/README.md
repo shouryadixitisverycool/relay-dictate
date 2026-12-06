@@ -30,9 +30,13 @@ The token needs the `orchestration:operate` scope. This is an internal T3 API an
 
 ## Setup
 
-1. Install: `adb install app/build/outputs/apk/debug/app-debug.apk`
+1. Install: download the APK from the
+   [latest release](https://github.com/shouryadixitisverycool/relay-dictate/releases/latest)
+   and open it on the phone, or `adb install relay-dictate-<version>.apk`. It's signed with a
+   debug key, so Android warns about an unknown developer.
 2. In the app: allow the microphone and notifications, then turn on the accessibility service.
 3. On each computer running T3 Code: `./pair-t3.sh` (or `--lan`, `--url`, `--name`), then scan
    the QR code with the phone camera and tap the link. T3 Code must listen beyond loopback.
 
-Build: `./gradlew assembleDebug` (JDK 17+, Android SDK 36).
+Build from source: `./gradlew assembleRelease` (JDK 17+, Android SDK 36). The APK lands in
+`app/build/outputs/apk/release/`.
