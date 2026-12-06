@@ -1,5 +1,6 @@
 package dev.relaydictate
 
+import android.annotation.SuppressLint
 import android.content.Context
 import android.content.res.ColorStateList
 import android.graphics.Color
@@ -9,7 +10,7 @@ import android.util.TypedValue
 import android.view.Gravity
 import android.view.View
 import android.view.WindowManager
-import android.view.animation.DecelerateInterpolator
+import android.view.animation.OvershootInterpolator
 import android.widget.FrameLayout
 import android.widget.ImageView
 import android.widget.LinearLayout
@@ -60,6 +61,7 @@ class SnoozeTarget(private val context: Context, private val wm: WindowManager) 
         addView(label)
         visibility = View.INVISIBLE
     }
+    @SuppressLint("RtlHardcoded")
     private val params = WindowManager.LayoutParams(
         WindowManager.LayoutParams.WRAP_CONTENT,
         WindowManager.LayoutParams.WRAP_CONTENT,
@@ -68,7 +70,7 @@ class SnoozeTarget(private val context: Context, private val wm: WindowManager) 
             WindowManager.LayoutParams.FLAG_NOT_TOUCHABLE or
             WindowManager.LayoutParams.FLAG_LAYOUT_NO_LIMITS,
         PixelFormat.TRANSLUCENT,
-    ).apply { gravity = Gravity.TOP or Gravity.START }
+    ).apply { gravity = Gravity.TOP or Gravity.LEFT }
 
     private var attached = false
     var shown = false
@@ -125,10 +127,12 @@ class SnoozeTarget(private val context: Context, private val wm: WindowManager) 
         }
         root.animate().cancel()
         root.alpha = 0f
+        root.scaleX = 0.86f
+        root.scaleY = 0.86f
         root.translationY = dp(40).toFloat()
         root.visibility = View.VISIBLE
-        root.animate().alpha(1f).translationY(0f).setDuration(180)
-            .setInterpolator(DecelerateInterpolator()).withEndAction(null).start()
+        root.animate().alpha(1f).scaleX(1f).scaleY(1f).translationY(0f).setDuration(240)
+            .setInterpolator(BubbleView.EMPHASIZED_DECELERATE).withEndAction(null).start()
     }
 
     private fun place(screen: Screen) {
@@ -147,7 +151,8 @@ class SnoozeTarget(private val context: Context, private val wm: WindowManager) 
         shown = false
         setActive(false)
         root.animate().cancel()
-        root.animate().alpha(0f).translationY(dp(40).toFloat()).setDuration(160)
+        root.animate().alpha(0f).scaleX(0.86f).scaleY(0.86f).translationY(dp(40).toFloat()).setDuration(160)
+            .setInterpolator(BubbleView.EMPHASIZED_ACCELERATE)
             .withEndAction { root.visibility = View.INVISIBLE }.start()
     }
 
@@ -160,7 +165,8 @@ class SnoozeTarget(private val context: Context, private val wm: WindowManager) 
         active = on
         ring.setStroke(dp(2), if (on) BubbleView.ACCENT else RING)
         val s = if (on) 1.3f else 1f
-        circle.animate().scaleX(s).scaleY(s).setDuration(140).start()
+        circle.animate().scaleX(s).scaleY(s).setDuration(if (on) 200 else 160)
+            .setInterpolator(if (on) OvershootInterpolator(1.8f) else BubbleView.EMPHASIZED_DECELERATE).start()
     }
 
     companion object {
