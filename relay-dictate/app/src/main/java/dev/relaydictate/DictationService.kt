@@ -247,11 +247,9 @@ class DictationService : AccessibilityService() {
         val draft = if (settings.sendContext) draftAtStart else null
         worker.execute {
             try {
-                val (raw, server) = transcriber.transcribe(audio) { s ->
-                    main.post { if (gen == generation) bubble.setMode(BubbleView.Mode.PROCESSING, "Transcribing on ${s.name}…") }
-                }
+                val (raw, server) = transcriber.transcribe(audio)
                 if (raw.isBlank()) {
-                    main.post { if (gen == generation) showMessage("Didn't catch anything.", 2000) }
+                    main.post { if (gen == generation) showFailed(1500) }
                     return@execute
                 }
                 var text = raw
@@ -288,10 +286,14 @@ class DictationService : AccessibilityService() {
         }
     }
 
-    private fun showMessage(text: String, durationMs: Long) {
+    private fun showMessage(text: String, durationMs: Long) = showTransient(BubbleView.Mode.MESSAGE, text, durationMs)
+
+    private fun showFailed(durationMs: Long) = showTransient(BubbleView.Mode.FAILED, "", durationMs)
+
+    private fun showTransient(mode: BubbleView.Mode, text: String, durationMs: Long) {
         state = State.MESSAGE
         attach()
-        showMode(BubbleView.Mode.MESSAGE, text)
+        showMode(mode, text)
         val gen = generation
         main.postDelayed({ if (state == State.MESSAGE && gen == generation) toIdle() }, durationMs)
     }

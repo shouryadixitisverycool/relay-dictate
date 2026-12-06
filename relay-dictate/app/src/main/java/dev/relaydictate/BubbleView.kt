@@ -33,7 +33,7 @@ class BubbleView(
     private val onDragEnd: () -> Unit,
 ) : LinearLayout(context) {
 
-    enum class Mode { IDLE, RECORDING, PROCESSING, MESSAGE }
+    enum class Mode { IDLE, RECORDING, PROCESSING, MESSAGE, FAILED }
 
     var mode = Mode.IDLE
         private set
@@ -52,6 +52,10 @@ class BubbleView(
         setImageResource(R.drawable.ic_mic)
         imageTintList = ColorStateList.valueOf(ACCENT)
     }
+    private val failIcon = ImageView(context).apply {
+        setImageResource(R.drawable.ic_close)
+        imageTintList = ColorStateList.valueOf(ERROR)
+    }
     private val level = LevelView(context)
     private val timer = label()
     private val spinner = ProgressBar(context).apply {
@@ -69,6 +73,7 @@ class BubbleView(
         background = bg
         elevation = dp(6).toFloat()
         center.addView(mic, LayoutParams(dp(26), dp(26)))
+        center.addView(failIcon, LayoutParams(dp(26), dp(26)))
         center.addView(level, LayoutParams(dp(56), dp(28)).apply { marginEnd = dp(8) })
         center.addView(timer)
         center.addView(spinner, LayoutParams(dp(22), dp(22)).apply { marginEnd = dp(10) })
@@ -83,9 +88,12 @@ class BubbleView(
     fun setMode(newMode: Mode, text: String = "") {
         mode = newMode
         val idle = newMode == Mode.IDLE
+        // FAILED reuses the compact idle circle, with an X in place of the mic.
+        val compact = idle || newMode == Mode.FAILED
         cancelButton.visibility = if (newMode == Mode.RECORDING || newMode == Mode.PROCESSING) VISIBLE else GONE
         doneButton.visibility = if (newMode == Mode.RECORDING) VISIBLE else GONE
         mic.visibility = if (idle) VISIBLE else GONE
+        failIcon.visibility = if (newMode == Mode.FAILED) VISIBLE else GONE
         level.visibility = if (newMode == Mode.RECORDING) VISIBLE else GONE
         timer.visibility = if (newMode == Mode.RECORDING) VISIBLE else GONE
         spinner.visibility = if (newMode == Mode.PROCESSING) VISIBLE else GONE
@@ -96,7 +104,7 @@ class BubbleView(
             level.reset()
             timer.text = "0:00"
         }
-        if (idle) {
+        if (compact) {
             setPadding(0, 0, 0, 0)
             center.setPadding(0, 0, 0, 0)
             center.layoutParams = LayoutParams(dp(BUBBLE_DP), dp(BUBBLE_DP))
@@ -218,5 +226,6 @@ class BubbleView(
         val ACCENT = Color.parseColor("#F0A6DC")
         val ON_ACCENT = Color.parseColor("#3A1233")
         val CANCEL_BG = Color.parseColor("#4A4360")
+        val ERROR = Color.parseColor("#FFB4AB")
     }
 }
