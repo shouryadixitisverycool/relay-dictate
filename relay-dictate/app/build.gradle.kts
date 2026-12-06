@@ -44,4 +44,6 @@ dependencies {
     implementation("androidx.activity:activity-compose:1.10.1")
     implementation("androidx.core:core-ktx:1.16.0")
     implementation("androidx.lifecycle:lifecycle-runtime-compose:2.9.2")
+    implementation("com.google.android.material:material:1.14.0")
+    implementation("androidx.dynamicanimation:dynamicanimation:1.1.0")
 }
