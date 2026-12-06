@@ -8,6 +8,7 @@ import android.content.Context
 import android.content.Intent
 import android.content.pm.ServiceInfo
 import android.os.IBinder
+import android.util.Log
 
 /**
  * Holds a microphone foreground service while a recording runs, so Android keeps delivering
@@ -31,7 +32,9 @@ class RecordingService : Service() {
             .build()
         try {
             startForeground(ID, notification, ServiceInfo.FOREGROUND_SERVICE_TYPE_MICROPHONE)
+            Log.i(TAG, "foreground service started")
         } catch (e: Exception) {
+            Log.w(TAG, "startForeground failed", e)
             // Recording still gets a chance; the accessibility service usually keeps mic access.
         }
         DictationService.instance?.onForegroundReady()
@@ -41,11 +44,13 @@ class RecordingService : Service() {
     companion object {
         private const val CHANNEL = "dictation"
         private const val ID = 1
+        private const val TAG = "RelayDictate"
 
         fun start(context: Context): Boolean = try {
             context.startForegroundService(Intent(context, RecordingService::class.java))
             true
         } catch (e: Exception) {
+            Log.w(TAG, "startForegroundService failed", e)
             false
         }
 

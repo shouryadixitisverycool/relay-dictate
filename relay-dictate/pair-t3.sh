@@ -44,7 +44,7 @@ if command -v ss >/dev/null && ss -ltn "sport = :$port" 2>/dev/null | grep -q "1
 fi
 
 token="$("$t3" auth session issue --scope orchestration:operate --ttl "$ttl" \
-  --label "Relay Dictate ($name)" --token-only 2>/dev/null | tail -1)"
+  --label "Relay Dictate ($name)" --token-only 2>/dev/null | grep -v '^[[:space:]]*$' | tail -1)"
 [[ -n "$token" ]] || { echo "t3 did not return a token. Is the T3 Code server running?" >&2; exit 1; }
 
 enc() { python3 -c 'import sys,urllib.parse;print(urllib.parse.quote(sys.argv[1],safe=""))' "$1"; }
