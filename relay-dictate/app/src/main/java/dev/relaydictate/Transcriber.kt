@@ -68,7 +68,7 @@ class Transcriber(private val settings: Settings) {
             server, "/api/voice/post-process", body.toString().toByteArray(),
             "application/json", readTimeoutMs = CLEANUP_TIMEOUT_MS,
         )
-        return JSONObject(response).optString("text").trim().ifEmpty { transcript }
+        return unwrapModelJson(JSONObject(response).optString("text")).ifEmpty { transcript }
     }
 
     /** Asks T3 to load its model now, so the first transcription after a pause is fast. */
@@ -186,6 +186,28 @@ class Transcriber(private val settings: Settings) {
     }
 
     companion object {
+        /**
+         * The cleanup model now and then answers with JSON such as {"transcription": "..."}, or
+         * wraps its answer in a ```json fence. Pull the string out so the JSON never gets typed.
+         */
+        fun unwrapModelJson(raw: String): String {
+            var t = raw.trim()
+            if (t.startsWith("```")) {
+                t = t.removePrefix("```").removePrefix("json").removeSuffix("```").trim()
+            }
+            if (!(t.startsWith("{") && t.endsWith("}"))) return t
+            val o = runCatching { JSONObject(t) }.getOrNull() ?: return t
+            for (key in listOf("text", "transcription", "transcript", "cleaned", "output", "result")) {
+                val v = o.opt(key)
+                if (v is String) return v.trim()
+            }
+            if (o.length() == 1) {
+                val v = o.opt(o.keys().next())
+                if (v is String) return v.trim()
+            }
+            return t
+        }
+
         const val CONNECT_TIMEOUT_MS = 2_500
         const val TRANSCRIBE_TIMEOUT_MS = 90_000
         const val CLEANUP_TIMEOUT_MS = 30_000

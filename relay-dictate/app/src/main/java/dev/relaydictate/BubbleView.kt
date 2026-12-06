@@ -20,6 +20,8 @@ import android.widget.LinearLayout
 import android.widget.ProgressBar
 import android.widget.TextView
 import kotlin.math.abs
+import kotlin.math.log10
+import kotlin.math.max
 import kotlin.math.min
 
 /** The floating control. Built in code so the overlay needs no layout inflation or theme. */
@@ -225,8 +227,10 @@ class BubbleView(
 
         fun push(rms: Float) {
             System.arraycopy(levels, 1, levels, 0, levels.size - 1)
-            // Speech RMS sits around 0.02-0.2; map that onto 0..1 with some headroom.
-            levels[levels.size - 1] = min(1f, rms * 8f)
+            // Map -60..-20 dBFS onto 0..1. Mic levels vary a lot between phones: VOICE_RECOGNITION
+            // on a Nothing Phone 2 gives speech RMS around 0.003, which a linear scale barely shows.
+            val db = 20f * log10(max(rms, 1e-6f))
+            levels[levels.size - 1] = ((db + 60f) / 40f).coerceIn(0f, 1f)
             postInvalidate()
         }
 
