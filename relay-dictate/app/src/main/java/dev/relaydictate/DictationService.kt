@@ -452,7 +452,7 @@ class DictationService : AccessibilityService() {
         when (result) {
             Insert.DONE -> toIdle()
             Insert.PASTED -> toIdle()
-            Insert.COPIED -> showMessage("No text field found, so the text was copied to the clipboard.", 3000)
+            Insert.COPIED -> toIdle()
         }
     }
 
