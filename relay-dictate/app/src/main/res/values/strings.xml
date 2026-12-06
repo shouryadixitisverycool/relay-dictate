@@ -1,0 +1,4 @@
+<resources>
+    <string name="app_name">Relay Dictate</string>
+    <string name="a11y_description">Shows a floating mic button while you type. Tap it, speak, and tap the tick: your recording is transcribed on a computer you choose and the text is typed into the field you were editing. Relay Dictate only reads the focused text field, to insert text and to give the cleanup model context.</string>
+</resources>
