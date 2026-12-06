@@ -7,13 +7,22 @@ import android.content.ClipboardManager
 import android.content.Intent
 import android.content.SharedPreferences
 import android.content.pm.PackageManager
+import android.animation.Animator
+import android.animation.AnimatorListenerAdapter
+import android.animation.ValueAnimator
+import android.content.res.Configuration
 import android.graphics.PixelFormat
+import android.os.Build
 import android.os.Bundle
 import android.os.Handler
 import android.os.Looper
+import android.util.Log
 import android.view.Gravity
 import android.view.HapticFeedbackConstants
+import android.view.WindowInsets
 import android.view.WindowManager
+import android.view.animation.OvershootInterpolator
+import android.widget.Toast
 import android.view.accessibility.AccessibilityEvent
 import android.view.accessibility.AccessibilityNodeInfo
 import android.view.accessibility.AccessibilityWindowInfo
@@ -34,7 +43,16 @@ class DictationService : AccessibilityService() {
     private lateinit var wm: WindowManager
     private lateinit var bubble: BubbleView
     private lateinit var params: WindowManager.LayoutParams
+    private lateinit var snoozeTarget: SnoozeTarget
     private var attached = false
+
+    /** Which edge the bubble rests on. Its vertical position is params.y. */
+    private var onRight = true
+    private var dragging = false
+    /** Where the finger has dragged the bubble, before the snooze target pulls it in. */
+    private var freeX = 0f
+    private var freeY = 0f
+    private var snapAnim: ValueAnimator? = null
 
     private var state = State.IDLE
     private var recorder: Recorder? = null
@@ -45,9 +63,10 @@ class DictationService : AccessibilityService() {
     private var draftAtStart: Draft? = null
 
     private val prefsListener = SharedPreferences.OnSharedPreferenceChangeListener { _, key ->
-        if (key == "bubbleMode") main.post { updateVisibility() }
+        if (key == "bubbleMode" || key == "snoozeUntil") main.post { updateVisibility() }
     }
     private val visibilityCheck = Runnable { updateVisibility() }
+    private val snoozeExpiry = Runnable { updateVisibility() }
     private val ticker = object : Runnable {
         override fun run() {
             val r = recorder ?: return
@@ -58,6 +77,7 @@ class DictationService : AccessibilityService() {
     }
 
     override fun onServiceConnected() {
+        Log.i(TAG, "service connected")
         instance = this
         settings = Settings(this)
         transcriber = Transcriber(settings)
@@ -68,9 +88,15 @@ class DictationService : AccessibilityService() {
             onLongPress = ::openApp,
             onCancel = ::cancel,
             onDone = ::finishRecording,
+            onDragStart = ::onDragStart,
             onDrag = ::dragBy,
-            onDragEnd = ::saveBubblePosition,
+            onDragEnd = ::onDragEnd,
         )
+        // Keep the pill against its edge as it grows and shrinks between modes.
+        bubble.addOnLayoutChangeListener { _, l, _, r, _, ol, _, or, _ ->
+            if (r - l != or - ol && !dragging && snapAnim == null) settle()
+        }
+        snoozeTarget = SnoozeTarget(this, wm)
         params = WindowManager.LayoutParams(
             WindowManager.LayoutParams.WRAP_CONTENT,
             WindowManager.LayoutParams.WRAP_CONTENT,
@@ -80,12 +106,10 @@ class DictationService : AccessibilityService() {
             PixelFormat.TRANSLUCENT,
         ).apply {
             gravity = Gravity.TOP or Gravity.START
-            val dm = resources.displayMetrics
-            val size = (BubbleView.BUBBLE_DP * dm.density).toInt()
-            x = settings.bubbleX.takeIf { it >= 0 } ?: (dm.widthPixels - size - (12 * dm.density).toInt())
-            y = settings.bubbleY.takeIf { it >= 0 } ?: (dm.heightPixels * 0.42f).toInt()
         }
+        restorePosition()
         settings.registerListener(prefsListener)
+        scheduleSnoozeExpiry()
         updateVisibility()
     }
 
@@ -96,6 +120,16 @@ class DictationService : AccessibilityService() {
     }
 
     override fun onInterrupt() {}
+
+    override fun onConfigurationChanged(newConfig: Configuration) {
+        super.onConfigurationChanged(newConfig)
+        if (instance !== this) return
+        // Rotation or a display change: wait for the new metrics, then re-pin to the same edge.
+        main.post {
+            snapAnim?.cancel()
+            settle()
+        }
+    }
 
     override fun onUnbind(intent: Intent?): Boolean {
         teardown()
@@ -115,6 +149,7 @@ class DictationService : AccessibilityService() {
         recorder = null
         RecordingService.stop(this)
         main.removeCallbacksAndMessages(null)
+        snapAnim?.cancel()
         runCatching { settings.unregisterListener(prefsListener) }
         detach()
         worker.shutdownNow()
@@ -123,54 +158,182 @@ class DictationService : AccessibilityService() {
     // ---------------------------------------------------------------- visibility
 
     private fun keyboardVisible(): Boolean =
-        runCatching { windows.any { it.type == AccessibilityWindowInfo.TYPE_INPUT_METHOD } }.getOrDefault(false)
+        runCatching { windows.any { it.type == AccessibilityWindowInfo.TYPE_INPUT_METHOD } }
+            .onFailure { Log.w(TAG, "windows lookup failed", it) }
+            .getOrDefault(false)
 
     private fun updateVisibility() {
         if (instance !== this) return
-        val show = state != State.IDLE || settings.bubbleMode == "always" || keyboardVisible()
+        val show = state != State.IDLE ||
+            (!settings.snoozed && (settings.bubbleMode == "always" || keyboardVisible()))
+        if (show != attached) Log.d(TAG, "bubble ${if (show) "show" else "hide"} (state=$state, mode=${settings.bubbleMode})")
         if (show) attach() else detach()
     }
 
     private fun attach() {
         if (attached) return
-        runCatching { wm.addView(bubble, params) }.onSuccess { attached = true }
+        // The target goes in first so the bubble draws above it.
+        snoozeTarget.attach()
+        runCatching { wm.addView(bubble, params) }
+            .onSuccess { attached = true }
+            .onFailure { Log.e(TAG, "addView failed", it); snoozeTarget.detach() }
     }
 
     private fun detach() {
         if (!attached) return
+        snapAnim?.cancel()
+        dragging = false
         runCatching { wm.removeView(bubble) }
+        snoozeTarget.detach()
         attached = false
     }
 
-    private fun dragBy(dx: Int, dy: Int) {
+    // ---------------------------------------------------------------- position
+
+    private fun screen(): Screen {
+        if (Build.VERSION.SDK_INT >= 30) {
+            val m = wm.currentWindowMetrics
+            val i = m.windowInsets.getInsetsIgnoringVisibility(
+                WindowInsets.Type.systemBars() or WindowInsets.Type.displayCutout(),
+            )
+            return Screen(m.bounds.width(), m.bounds.height(), i.left, i.top, i.right, i.bottom)
+        }
         val dm = resources.displayMetrics
-        params.x = (params.x + dx).coerceIn(0, dm.widthPixels - bubble.width.coerceAtLeast(1))
-        params.y = (params.y + dy).coerceIn(0, dm.heightPixels - bubble.height.coerceAtLeast(1))
-        if (attached) wm.updateViewLayout(bubble, params)
+        val id = resources.getIdentifier("status_bar_height", "dimen", "android")
+        val top = if (id > 0) resources.getDimensionPixelSize(id) else 0
+        return Screen(dm.widthPixels, dm.heightPixels, 0, top, 0, 0)
     }
 
-    private fun saveBubblePosition() {
-        if (state == State.IDLE) {
-            settings.bubbleX = params.x
-            settings.bubbleY = params.y
+    private fun px(dp: Int) = (dp * resources.displayMetrics.density).toInt()
+
+    private fun bubbleWidth() = bubble.width.takeIf { it > 0 } ?: px(BubbleView.BUBBLE_DP)
+    private fun bubbleHeight() = bubble.height.takeIf { it > 0 } ?: px(BubbleView.BUBBLE_DP)
+
+    private fun restingX(s: Screen, right: Boolean): Int =
+        if (right) s.width - s.insetRight - bubbleWidth() - px(EDGE_GAP_DP) else s.insetLeft + px(EDGE_GAP_DP)
+
+    private fun clampY(s: Screen, y: Int): Int {
+        val top = s.insetTop + px(EDGE_GAP_DP)
+        val bottom = s.height - s.insetBottom - bubbleHeight() - px(EDGE_GAP_DP)
+        return y.coerceIn(top, bottom.coerceAtLeast(top))
+    }
+
+    private fun restorePosition() {
+        val s = screen()
+        onRight = settings.bubbleRight
+        params.x = restingX(s, onRight)
+        params.y = clampY(s, settings.bubbleY.takeIf { it >= 0 } ?: (s.height * 0.42f).toInt())
+    }
+
+    /** Pins the bubble to its edge with no animation. */
+    private fun settle() {
+        val s = screen()
+        moveTo(restingX(s, onRight), clampY(s, params.y))
+    }
+
+    private fun moveTo(x: Int, y: Int) {
+        params.x = x
+        params.y = y
+        if (attached) runCatching { wm.updateViewLayout(bubble, params) }
+    }
+
+    private fun onDragStart() {
+        snapAnim?.cancel()
+        dragging = true
+        bubble.performHapticFeedback(HapticFeedbackConstants.VIRTUAL_KEY)
+        freeX = params.x.toFloat()
+        freeY = params.y.toFloat()
+        if (state == State.IDLE) snoozeTarget.show(screen())
+    }
+
+    private fun dragBy(dx: Int, dy: Int) {
+        if (!dragging) return
+        val s = screen()
+        // Free movement anywhere on screen, right up to the edges. The bounce back happens on release.
+        freeX = (freeX + dx).coerceIn(0f, (s.width - bubbleWidth()).toFloat())
+        freeY = (freeY + dy).coerceIn(0f, (s.height - bubbleHeight()).toFloat())
+        val cx = freeX + bubbleWidth() / 2f
+        val cy = freeY + bubbleHeight() / 2f
+        val locked = snoozeTarget.captures(cx, cy)
+        if (locked != snoozeTarget.active) {
+            snoozeTarget.setActive(locked)
+            if (locked) bubble.performHapticFeedback(HapticFeedbackConstants.LONG_PRESS)
+        }
+        if (locked) {
+            moveTo(snoozeTarget.centerX - bubbleWidth() / 2, snoozeTarget.centerY - bubbleHeight() / 2)
+        } else {
+            moveTo(freeX.toInt(), freeY.toInt())
         }
     }
 
-    /** Grows the bubble into a pill, shifting left if it would run off the right edge. */
+    private fun onDragEnd(vx: Float, vy: Float) {
+        if (!dragging) return
+        dragging = false
+        if (snoozeTarget.active && state == State.IDLE) {
+            snooze()
+            return
+        }
+        bubble.performHapticFeedback(HapticFeedbackConstants.VIRTUAL_KEY)
+        snoozeTarget.hide()
+        val s = screen()
+        // A sideways fling throws the bubble to that side even from the middle of the screen.
+        val projected = params.x + bubbleWidth() / 2f + vx * FLING_SECONDS
+        onRight = projected > s.width / 2f
+        val y = clampY(s, (params.y + vy * FLING_SECONDS * 0.5f).toInt())
+        settings.bubbleRight = onRight
+        settings.bubbleY = y
+        snapTo(restingX(s, onRight), y)
+    }
+
+    /** Springs to the resting spot, overshooting a little before it settles. */
+    private fun snapTo(x: Int, y: Int) {
+        snapAnim?.cancel()
+        val fromX = params.x
+        val fromY = params.y
+        snapAnim = ValueAnimator.ofFloat(0f, 1f).apply {
+            duration = 380
+            interpolator = OvershootInterpolator(1.1f)
+            addUpdateListener {
+                val f = it.animatedValue as Float
+                moveTo(fromX + ((x - fromX) * f).toInt(), fromY + ((y - fromY) * f).toInt())
+            }
+            addListener(object : AnimatorListenerAdapter() {
+                override fun onAnimationEnd(animation: Animator) {
+                    if (snapAnim === animation) snapAnim = null
+                }
+            })
+            start()
+        }
+    }
+
+    private fun snooze() {
+        bubble.performHapticFeedback(
+            if (Build.VERSION.SDK_INT >= 30) HapticFeedbackConstants.CONFIRM else HapticFeedbackConstants.LONG_PRESS,
+        )
+        settings.snoozeUntil = System.currentTimeMillis() + SNOOZE_MS
+        Log.i(TAG, "bubble snoozed for ${SNOOZE_MS / 60_000} min")
+        snoozeTarget.hide()
+        bubble.animate().scaleX(0f).scaleY(0f).alpha(0f).setDuration(180).withEndAction {
+            updateVisibility()
+            bubble.scaleX = 1f
+            bubble.scaleY = 1f
+            bubble.setMode(BubbleView.Mode.IDLE)
+            restorePosition()
+        }.start()
+        scheduleSnoozeExpiry()
+        Toast.makeText(this, "Mic snoozed for an hour. Open Relay Dictate to bring it back sooner.", Toast.LENGTH_LONG).show()
+    }
+
+    /** Brings the bubble back when the snooze runs out, for "always show" mode where no events arrive. */
+    private fun scheduleSnoozeExpiry() {
+        main.removeCallbacks(snoozeExpiry)
+        val left = settings.snoozeUntil - System.currentTimeMillis()
+        if (left > 0) main.postDelayed(snoozeExpiry, left + 250)
+    }
+
+    /** Grows the bubble into a pill. The layout listener keeps it against its edge. */
     private fun showMode(mode: BubbleView.Mode, text: String = "") {
         bubble.setMode(mode, text)
-        val dm = resources.displayMetrics
-        if (mode == BubbleView.Mode.IDLE) {
-            settings.bubbleX.takeIf { it >= 0 }?.let { params.x = it }
-        }
-        if (attached) wm.updateViewLayout(bubble, params)
-        bubble.post {
-            val overflow = params.x + bubble.width - dm.widthPixels + (8 * dm.density).toInt()
-            if (overflow > 0 && attached) {
-                params.x = (params.x - overflow).coerceAtLeast(0)
-                wm.updateViewLayout(bubble, params)
-            }
-        }
     }
 
     // ---------------------------------------------------------------- flow
@@ -206,17 +369,21 @@ class DictationService : AccessibilityService() {
             worker.execute { transcriber.prepare(s) }
         }
         // Mic capture starts once the foreground service is up (or after a short fallback delay).
-        if (!RecordingService.start(this)) onForegroundReady()
+        val started = RecordingService.start(this)
+        Log.i(TAG, "recording requested; foreground service start ${if (started) "ok" else "failed"}")
+        if (!started) onForegroundReady()
         main.postDelayed({ onForegroundReady() }, 600)
     }
 
     /** Called by [RecordingService] once it is in the foreground. */
     fun onForegroundReady() = main.post {
         if (state != State.STARTING) return@post
+        Log.i(TAG, "starting mic capture")
         val r = Recorder { rms -> main.post { bubble.pushLevel(rms) } }
         try {
             r.start()
         } catch (e: Exception) {
+            Log.e(TAG, "mic capture failed", e)
             RecordingService.stop(this)
             showMessage("Microphone unavailable: ${e.message}", 3500)
             return@post
@@ -233,6 +400,7 @@ class DictationService : AccessibilityService() {
         main.removeCallbacks(ticker)
         bubble.performHapticFeedback(HapticFeedbackConstants.VIRTUAL_KEY)
         val audio = r.stop()
+        Log.i(TAG, "recording stopped: ${audio.durationMs} ms, peak=${audio.peak}")
         RecordingService.stop(this)
 
         if (audio.durationMs < 300) { toIdle(); return }
@@ -262,6 +430,7 @@ class DictationService : AccessibilityService() {
                 }
                 main.post { if (gen == generation) deliver(text) }
             } catch (e: Exception) {
+                Log.e(TAG, "transcription failed", e)
                 main.post {
                     if (gen == generation) showMessage(Transcriber.describe(e), 6000)
                 }
@@ -280,6 +449,7 @@ class DictationService : AccessibilityService() {
 
     private fun deliver(text: String) {
         val result = insertText(text)
+        Log.i(TAG, "delivered ${text.length} chars: $result")
         lastTranscript = text
         when (result) {
             Insert.DONE -> toIdle()
@@ -369,6 +539,11 @@ class DictationService : AccessibilityService() {
     }
 
     companion object {
+        const val TAG = "RelayDictate"
+        private const val EDGE_GAP_DP = 10
+        private const val FLING_SECONDS = 0.15f
+        private const val SNOOZE_MS = 60 * 60 * 1000L
+
         @Volatile var instance: DictationService? = null
             private set
 

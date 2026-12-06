@@ -103,13 +103,21 @@ class Settings(context: Context) {
         get() = prefs.getString("bubbleMode", "keyboard") ?: "keyboard"
         set(v) = prefs.edit().putString("bubbleMode", v).apply()
 
-    var bubbleX: Int
-        get() = prefs.getInt("bubbleX", -1)
-        set(v) = prefs.edit().putInt("bubbleX", v).apply()
+    /** Which screen edge the bubble rests against. */
+    var bubbleRight: Boolean
+        get() = prefs.getBoolean("bubbleRight", true)
+        set(v) = prefs.edit().putBoolean("bubbleRight", v).apply()
 
     var bubbleY: Int
         get() = prefs.getInt("bubbleY", -1)
         set(v) = prefs.edit().putInt("bubbleY", v).apply()
+
+    /** Wall-clock millis until which the idle bubble stays hidden. 0 means not snoozed. */
+    var snoozeUntil: Long
+        get() = prefs.getLong("snoozeUntil", 0L)
+        set(v) = prefs.edit().putLong("snoozeUntil", v).apply()
+
+    val snoozed: Boolean get() = snoozeUntil > System.currentTimeMillis()
 
     val customWords: List<CustomWord> get() = parseCustomWords(customWordsText)
 

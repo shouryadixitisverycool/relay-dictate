@@ -12,6 +12,7 @@ import android.text.TextUtils
 import android.util.TypedValue
 import android.view.Gravity
 import android.view.MotionEvent
+import android.view.VelocityTracker
 import android.view.View
 import android.view.ViewConfiguration
 import android.widget.ImageView
@@ -29,8 +30,10 @@ class BubbleView(
     private val onLongPress: () -> Unit,
     private val onCancel: () -> Unit,
     private val onDone: () -> Unit,
+    private val onDragStart: () -> Unit,
     private val onDrag: (dx: Int, dy: Int) -> Unit,
-    private val onDragEnd: () -> Unit,
+    /** Velocity of the finger at release, in px/s. */
+    private val onDragEnd: (vx: Float, vy: Float) -> Unit,
 ) : LinearLayout(context) {
 
     enum class Mode { IDLE, RECORDING, PROCESSING, MESSAGE }
@@ -127,6 +130,20 @@ class BubbleView(
         var lastY = 0f
         var dragging = false
         var longPressed = false
+        var velocity: VelocityTracker? = null
+        // The window moves under the finger, so track raw screen coordinates.
+        fun track(e: MotionEvent) {
+            val copy = MotionEvent.obtain(e).apply { setLocation(e.rawX, e.rawY) }
+            velocity?.addMovement(copy)
+            copy.recycle()
+        }
+        fun endDrag() {
+            val v = velocity
+            velocity = null
+            v?.computeCurrentVelocity(1000)
+            onDragEnd(v?.xVelocity ?: 0f, v?.yVelocity ?: 0f)
+            v?.recycle()
+        }
         val longPress = Runnable {
             if (!dragging) {
                 longPressed = true
@@ -139,12 +156,17 @@ class BubbleView(
                 MotionEvent.ACTION_DOWN -> {
                     downX = e.rawX; downY = e.rawY; lastX = downX; lastY = downY
                     dragging = false; longPressed = false
+                    velocity?.recycle()
+                    velocity = VelocityTracker.obtain()
+                    track(e)
                     postDelayed(longPress, longPressMs)
                 }
                 MotionEvent.ACTION_MOVE -> {
+                    track(e)
                     if (!dragging && (abs(e.rawX - downX) > slop || abs(e.rawY - downY) > slop)) {
                         dragging = true
                         removeCallbacks(longPress)
+                        onDragStart()
                     }
                     if (dragging) {
                         onDrag((e.rawX - lastX).toInt(), (e.rawY - lastY).toInt())
@@ -153,14 +175,17 @@ class BubbleView(
                 }
                 MotionEvent.ACTION_UP -> {
                     removeCallbacks(longPress)
+                    track(e)
                     when {
-                        dragging -> onDragEnd()
+                        dragging -> endDrag()
                         !longPressed -> onTap()
                     }
+                    velocity?.recycle(); velocity = null
                 }
                 MotionEvent.ACTION_CANCEL -> {
                     removeCallbacks(longPress)
-                    if (dragging) onDragEnd()
+                    if (dragging) endDrag()
+                    velocity?.recycle(); velocity = null
                 }
             }
             true

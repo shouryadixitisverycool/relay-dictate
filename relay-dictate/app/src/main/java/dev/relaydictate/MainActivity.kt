@@ -128,12 +128,14 @@ class MainActivity : ComponentActivity() {
             mutableStateOf(Build.VERSION.SDK_INT < 33 || granted(Manifest.permission.POST_NOTIFICATIONS))
         }
         var a11yOk by remember { mutableStateOf(accessibilityEnabled()) }
+        var snoozeUntil by remember { mutableStateOf(settings.snoozeUntil) }
         val testResults = remember { mutableStateMapOf<String, String>() }
 
         LifecycleEventEffect(Lifecycle.Event.ON_RESUME) {
             micOk = granted(Manifest.permission.RECORD_AUDIO)
             notifOk = Build.VERSION.SDK_INT < 33 || granted(Manifest.permission.POST_NOTIFICATIONS)
             a11yOk = accessibilityEnabled()
+            snoozeUntil = settings.snoozeUntil
         }
 
         fun save(list: List<Server>) {
@@ -261,6 +263,14 @@ class MainActivity : ComponentActivity() {
                 ChoiceRow("Show while the keyboard is open", mode == "keyboard") { mode = "keyboard"; settings.bubbleMode = "keyboard" }
                 HorizontalDivider()
                 ChoiceRow("Always show", mode == "always") { mode = "always"; settings.bubbleMode = "always" }
+                if (snoozeUntil > System.currentTimeMillis()) {
+                    HorizontalDivider()
+                    val until = java.text.DateFormat.getTimeInstance(java.text.DateFormat.SHORT).format(java.util.Date(snoozeUntil))
+                    Row(Modifier.fillMaxWidth().padding(horizontal = 16.dp, vertical = 8.dp), verticalAlignment = Alignment.CenterVertically) {
+                        Text("Snoozed until $until", Modifier.weight(1f), style = MaterialTheme.typography.bodyLarge)
+                        FilledTonalButton(onClick = { settings.snoozeUntil = 0L; snoozeUntil = 0L }) { Text("Show now") }
+                    }
+                }
             }
             Group {
                 var insert by remember { mutableStateOf(settings.insertMode) }
@@ -269,7 +279,7 @@ class MainActivity : ComponentActivity() {
                 ChoiceRow("Always paste from the clipboard", insert == "paste") { insert = "paste"; settings.insertMode = "paste" }
             }
             Text(
-                "Drag the bubble to move it. Long-press it to open this screen.",
+                "Drag the bubble to move it and it snaps to the nearest side. Drop it on the snooze target at the bottom to hide it for an hour. Long-press it to open this screen.",
                 style = MaterialTheme.typography.bodySmall,
                 color = MaterialTheme.colorScheme.onSurfaceVariant,
             )
